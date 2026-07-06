@@ -1,0 +1,28 @@
+# Pester test results
+tests/**/TestResults.xml
+TestResults.xml
+*.testresults.xml
+
+# PowerShell module build artifacts
+*.psproj
+out/
+bin/
+obj/
+
+# Local scratch audit reports (never commit real machine data)
+*.audit.md
+*.audit.html
+*.audit.json
+audit-report.*
+
+# Editor/OS cruft
+.vscode/
+.vs/
+*.suo
+*.user
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Local module install staging
+/local-install/

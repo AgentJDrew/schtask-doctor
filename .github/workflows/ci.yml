@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Pester tests (Windows PowerShell 5.1)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Pester 5
+        shell: powershell
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name Pester -MinimumVersion 5.0.0 -Force -SkipPublisherCheck -Scope CurrentUser
+
+      - name: Import module (manifest validation)
+        shell: powershell
+        run: |
+          $manifest = Test-ModuleManifest -Path "$env:GITHUB_WORKSPACE\src\SchtaskDoctor\SchtaskDoctor.psd1"
+          Write-Host "Module: $($manifest.Name) v$($manifest.Version)"
+          Import-Module "$env:GITHUB_WORKSPACE\src\SchtaskDoctor\SchtaskDoctor.psd1" -Force
+          Get-Command -Module SchtaskDoctor | Format-Table -AutoSize
+
+      - name: Run Pester tests
+        shell: powershell
+        run: |
+          Import-Module Pester -MinimumVersion 5.0.0 -Force
+
+          $config = New-PesterConfiguration
+          $config.Run.Path = "$env:GITHUB_WORKSPACE\tests"
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.TestResult.Enabled = $true
+          $config.TestResult.OutputPath = "$env:GITHUB_WORKSPACE\tests\TestResults.xml"
+          $config.TestResult.OutputFormat = 'NUnitXml'
+
+          Invoke-Pester -Configuration $config
+
+      - name: Publish test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pester-results
+          path: tests/TestResults.xml
+
+      - name: PSScriptAnalyzer
+        shell: powershell
+        run: |
+          Install-Module -Name PSScriptAnalyzer -Force -SkipPublisherCheck -Scope CurrentUser
+          $results = Invoke-ScriptAnalyzer -Path "$env:GITHUB_WORKSPACE\src\SchtaskDoctor" -Recurse -Severity Warning,Error -Settings "$env:GITHUB_WORKSPACE\PSScriptAnalyzerSettings.psd1"
+          $results | Format-Table -AutoSize
+          $errors = $results | Where-Object Severity -eq 'Error'
+          if ($errors) {
+            Write-Host "::error::PSScriptAnalyzer found $($errors.Count) error-level issue(s)"
+            exit 1
+          }
