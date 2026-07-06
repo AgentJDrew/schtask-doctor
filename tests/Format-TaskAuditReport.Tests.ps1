@@ -20,6 +20,26 @@ Describe 'Get-SortedTaskFindings' {
     }
 }
 
+Describe 'Remove-TerminalControlCharacter' {
+    It 'strips ESC (0x1B) so a task name cannot inject terminal escape sequences' {
+        $malicious = "Task$([char]27)[2Jname"
+        $clean = & (Get-Module SchtaskDoctor) { param($t) Remove-TerminalControlCharacter -Text $t } $malicious
+        $clean | Should -Not -Match ([char]27)
+        $clean | Should -Be 'Task[2Jname'
+    }
+
+    It 'strips CR/LF so a task name cannot inject fake report lines' {
+        $malicious = "Task`r`nFAKE CRITICAL FINDING"
+        $clean = & (Get-Module SchtaskDoctor) { param($t) Remove-TerminalControlCharacter -Text $t } $malicious
+        $clean | Should -Be 'TaskFAKE CRITICAL FINDING'
+    }
+
+    It 'leaves ordinary printable text untouched' {
+        $clean = & (Get-Module SchtaskDoctor) { param($t) Remove-TerminalControlCharacter -Text $t } '\App\Nightly Sync'
+        $clean | Should -Be '\App\Nightly Sync'
+    }
+}
+
 Describe 'ConvertTo-TaskAuditMarkdown' {
     It 'includes task count and finding count in the header' {
         $md = & (Get-Module SchtaskDoctor) { param($f, $tc) ConvertTo-TaskAuditMarkdown -Findings $f -TaskCount $tc } $script:SampleFindings 10
@@ -43,6 +63,29 @@ Describe 'ConvertTo-TaskAuditMarkdown' {
         $findings = @([pscustomobject]@{ Id = 'X'; Severity = 'Info'; TaskName = 'T'; Message = 'a | b'; Suggestion = 'c | d' })
         $md = & (Get-Module SchtaskDoctor) { param($f, $tc) ConvertTo-TaskAuditMarkdown -Findings $f -TaskCount 1 } $findings 1
         $md | Should -Match '\\\|'
+    }
+
+    It 'escapes pipe characters in a task name to avoid injecting table columns' {
+        $findings = @([pscustomobject]@{ Id = 'X'; Severity = 'Info'; TaskName = '\App\Evil | Injected'; Message = 'm'; Suggestion = 's' })
+        $md = & (Get-Module SchtaskDoctor) { param($f, $tc) ConvertTo-TaskAuditMarkdown -Findings $f -TaskCount 1 } $findings 1
+        $md | Should -Match '\\App\\Evil \\\| Injected'
+    }
+
+    It 'neutralizes backticks in a task name to avoid escaping the code span' {
+        $findings = @([pscustomobject]@{ Id = 'X'; Severity = 'Info'; TaskName = '\App\Evil`<script>alert(1)</script>`Task'; Message = 'm'; Suggestion = 's' })
+        $md = & (Get-Module SchtaskDoctor) { param($f, $tc) ConvertTo-TaskAuditMarkdown -Findings $f -TaskCount 1 } $findings 1
+        $md | Should -Not -Match '``<script>'
+        $md | Should -Not -Match '`<'
+    }
+
+    It 'strips CR/LF from a task name so it cannot inject extra table rows' {
+        $findings = @([pscustomobject]@{ Id = 'X'; Severity = 'Info'; TaskName = "Task`r`n| FAKE | Row | Here |"; Message = 'm'; Suggestion = 's' })
+        $md = & (Get-Module SchtaskDoctor) { param($f, $tc) ConvertTo-TaskAuditMarkdown -Findings $f -TaskCount 1 } $findings 1
+        # Header separator ("|---|---|---|---|") + exactly one data row for
+        # the single finding -- if CR/LF leaked through, the embedded
+        # "`r`n| FAKE | Row | Here |" would land as its own extra line.
+        ($md -split "`r`n|`n").Where({ $_ -match '^\|' }).Count | Should -Be 3
+        $md | Should -Match 'Task \\\| FAKE \\\| Row \\\| Here \\\|'
     }
 }
 

@@ -4,6 +4,42 @@ Set-StrictMode -Version Latest
 $script:SeverityOrder = @{ Critical = 0; Warning = 1; Info = 2 }
 $script:SeverityConsoleColor = @{ Critical = 'Red'; Warning = 'Yellow'; Info = 'Cyan' }
 
+function Remove-TerminalControlCharacter {
+    <#
+        .SYNOPSIS
+        Strips ASCII control characters (notably ESC, 0x1B) from a string
+        before it is written to the host.
+
+        .DESCRIPTION
+        Task names/paths come from live Task Scheduler data and are
+        attacker-influenceable: any principal able to create or rename a task
+        (in its own folder, or via a malware persistence artifact) controls
+        this string, and Windows permits most characters in a task name
+        (only \/:*?"<>| are blocked — ESC and other control chars are not).
+        Writing an unfiltered ESC sequence via Write-Host lets a crafted task
+        name manipulate the admin's terminal (cursor movement, screen
+        clearing, and on some emulators OSC-based tricks like title/clipboard
+        manipulation). Report generation for Markdown/HTML/JSON is unaffected
+        (Markdown/HTML escaping and JSON string encoding already neutralize
+        control characters); this helper is only needed for the raw
+        Write-Host console path.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Text
+    )
+
+    # Strip every C0 control character (0x00-0x1F, which includes ESC/0x1B,
+    # CR, LF, and tab) plus DEL (0x7F). A single-line console report has no
+    # legitimate use for any of them, and stripping the whole range (rather
+    # than allow-listing CR/LF/Tab) is simpler and closes the door on any
+    # other control character being used for terminal trickery.
+    return ($Text -replace '[\x00-\x1F\x7F]', '')
+}
+
 function Get-SortedTaskFindings {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Findings)
@@ -40,7 +76,11 @@ function Write-TaskAuditConsoleReport {
         Write-Host ''
         Write-Host "[$($group.Name.ToUpperInvariant())] — $($group.Count) finding(s)" -ForegroundColor $script:SeverityConsoleColor[$group.Name]
         foreach ($f in $group.Group) {
-            Write-Host ("  {0}  {1}" -f $f.Id.PadRight(20), $f.TaskName) -ForegroundColor $script:SeverityConsoleColor[$f.Severity]
+            # TaskName is attacker-influenceable (see Remove-TerminalControlCharacter);
+            # Id/Message/Suggestion are auditor-authored constants from
+            # Test-TaskChecks.ps1, not task-derived, so they don't need it.
+            $safeTaskName = Remove-TerminalControlCharacter -Text $f.TaskName
+            Write-Host ("  {0}  {1}" -f $f.Id.PadRight(20), $safeTaskName) -ForegroundColor $script:SeverityConsoleColor[$f.Severity]
             Write-Host ("    {0}" -f $f.Message) -ForegroundColor Gray
             Write-Host ("    Fix: {0}" -f $f.Suggestion) -ForegroundColor DarkGray
         }
@@ -84,7 +124,22 @@ function ConvertTo-TaskAuditMarkdown {
         foreach ($f in $group.Group) {
             $msg = $f.Message -replace '\|', '\|'
             $fix = $f.Suggestion -replace '\|', '\|'
-            [void]$sb.AppendLine("| $($f.Id) | ``$($f.TaskName)`` | $msg | $fix |")
+            # TaskName comes from a live scheduled task's name/path and is
+            # therefore attacker-influenceable data (any principal that can
+            # create/rename a task in its own folder controls this string),
+            # unlike Message/Suggestion which are auditor-authored text. It is
+            # rendered inside a Markdown table cell AND inside a `code span`,
+            # so it needs three escapes to stay inert if the report is later
+            # rendered to HTML (GitHub, a wiki, VS Code preview, etc.):
+            #   1) backslash-escape pipes so a "|" can't terminate the cell
+            #      early and inject sibling cells/columns
+            #   2) collapse literal backticks so the string can't close the
+            #      code span early and let raw Markdown/HTML past it (a task
+            #      name containing a backtick is valid on Windows)
+            #   3) strip CR/LF so a multi-line name can't inject extra rows
+            #      or break out of the table structure entirely
+            $taskName = $f.TaskName -replace '\|', '\|' -replace '`', "'" -replace '[\r\n]+', ' '
+            [void]$sb.AppendLine("| $($f.Id) | ``$taskName`` | $msg | $fix |")
         }
         [void]$sb.AppendLine()
     }
